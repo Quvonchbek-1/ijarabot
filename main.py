@@ -167,7 +167,13 @@ async def test():
 async def main():
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("CHANNEL_ID", CHANNEL_ID)) if not v]
     if missing:
-        sys.exit("Railway > Variables bo'limida yo'q: " + ", ".join(missing))
+        log.error("Railway > Variables bo'limida yo'q: %s", ", ".join(missing))
+        try:
+            await test()
+        except Exception as e:
+            log.error("OLX tekshiruvi: %s: %s", type(e).__name__, e)
+        # O'zgaruvchi qo'shilganda Railway o'zi qayta deploy qiladi.
+        await asyncio.Event().wait()
     prepare_storage()
     async with Bot(BOT_TOKEN) as bot:
         chat = await bot.get_chat(CHANNEL_ID)
