@@ -1,7 +1,6 @@
 """
-OLX.uz -> Telegram kanal (ijaraga kvartiralar). Bitta doimiy jarayon:
-  1) har CHECK_MINUTES daqiqada OLX'ni tekshirib, yangi e'lonlarni kanalga joylaydi;
-  2) /start va /status buyruqlariga javob beradi.
+Ijara e'lonlari boti: e'lonni foydalanuvchidan qabul qilib, kanalga joylaydi (submit.py).
+OLX_ENABLED=1 bo'lsa, OLX'ni ham har CHECK_MINUTES daqiqada tekshiradi.
 
     python main.py         # ishga tushirish
     python main.py test    # OLX'ga bitta so'rov, Telegramga hech narsa yubormaydi
@@ -24,12 +23,13 @@ os.environ.setdefault("COUNTER_FILE", os.path.join(DATA_DIR, "counter.txt"))
 import aiohttp
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command
 from aiogram.types import (InlineKeyboardButton, InlineKeyboardMarkup,
                            LinkPreviewOptions, Message)
 
 import database as db
 import olx
+import submit
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("ijarabot")
@@ -39,6 +39,8 @@ CHANNEL_ID = olx.env("CHANNEL_ID")
 ADMIN_ID = int(olx.env("ADMIN_ID", "0"))
 CHECK_MINUTES = max(5, int(olx.env("CHECK_MINUTES", "15")))
 MAX_SEND = int(olx.env("MAX_SEND", "5"))
+# OLX serverga 403 beradi; ruxsat olinsa OLX_ENABLED=1 qilinadi.
+OLX_ENABLED = olx.env("OLX_ENABLED") == "1"
 TASHKENT = timezone(timedelta(hours=5))
 
 state = {"last_ok": None, "sent": 0, "error": None}
@@ -55,6 +57,7 @@ def prepare_storage():
     if not os.path.exists(counter) and os.path.exists(seed):
         shutil.copy(seed, counter)  # raqamlash eski joyidan davom etadi
     db.init_db()
+    submit.init()
     if os.environ.get("RAILWAY_ENVIRONMENT") and not os.environ.get("RAILWAY_VOLUME_MOUNT_PATH"):
         log.warning("Volume ulanmagan: har deploy'da baza o'chadi va e'lonlar takrorlanadi!")
 
@@ -141,12 +144,6 @@ async def scraper_loop(bot):
             await asyncio.sleep(delay)
 
 
-@dp.message(CommandStart(), F.chat.type == "private")
-async def on_start(message: Message):
-    await message.answer("Assalomu alaykum! Toshkentdagi ijara kvartiralar kanalimizda chiqadi.\n"
-                         "Egasi bilan bog'lanish uchun e'lon ostidagi tugma orqali OLX'ga o'ting.")
-
-
 @dp.message(Command("status"), F.chat.type == "private")
 async def on_status(message: Message):
     if not ADMIN_ID or message.from_user.id != ADMIN_ID:
@@ -168,21 +165,20 @@ async def main():
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("CHANNEL_ID", CHANNEL_ID)) if not v]
     if missing:
         log.error("Railway > Variables bo'limida yo'q: %s", ", ".join(missing))
-        try:
-            await test()
-        except Exception as e:
-            log.error("OLX tekshiruvi: %s: %s", type(e).__name__, e)
         # O'zgaruvchi qo'shilganda Railway o'zi qayta deploy qiladi.
         await asyncio.Event().wait()
     prepare_storage()
     async with Bot(BOT_TOKEN) as bot:
         chat = await bot.get_chat(CHANNEL_ID)
         log.info("Kanal topildi: %s", chat.title)
-        task = asyncio.create_task(scraper_loop(bot))
+        task = asyncio.create_task(scraper_loop(bot)) if OLX_ENABLED else None
+        dp.include_router(submit.router)
+        log.info("Bot ishga tushdi: @%s", (await bot.me()).username)
         try:
             await dp.start_polling(bot)
         finally:
-            task.cancel()
+            if task:
+                task.cancel()
 
 
 if __name__ == "__main__":
